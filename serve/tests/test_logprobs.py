@@ -674,13 +674,26 @@ class DroppedCallLogprobs(unittest.TestCase):
 
         gtok = GlimmerByteTok()
         truncated = " to=ping" + MESSAGE + '<atem:function_calls>\n<atem:invoke name="ping">'
+        # Before the invoke opens, even a streaming client has seen no call.
+        unopened = self._run_dialect(MuseGlimmer(), truncated[:-1], stream=True, tok=gtok)
+        for c in unopened:
+            choice = c["choices"][0]
+            self.assertFalse(choice["delta"].get("tool_calls"))
+            self.assertFalse((choice.get("logprobs") or {}).get("tool_calls"))
+            self.assertFalse((choice.get("logprobs") or {}).get("content"))
         for stream in (False, True):
             out = self._run_dialect(MuseGlimmer(), truncated, stream=stream, tok=gtok)
             if stream:
                 content = [e["token"] for c in out for e in ((c["choices"][0].get("logprobs") or {}).get("content") or [])]
                 tools = [t for c in out for t in ((c["choices"][0].get("logprobs") or {}).get("tool_calls") or [])]
                 self.assertEqual(content, [])
-                self.assertEqual(tools, [])
+                # This fork streams tool_start immediately. Its probabilities already
+                # went to the client along with the name, even if the call later ends early.
+                starts = [t for c in out for t in c["choices"][0]["delta"].get("tool_calls", [])]
+                self.assertEqual([t["function"]["name"] for t in starts if "name" in t["function"]], ["ping"])
+                self.assertEqual([t["index"] for t in tools], [0])
+                self.assertEqual("".join(e["token"] for e in tools[0]["content"]), truncated.split(MESSAGE)[1])
+                self.assertNotEqual(out[-1]["choices"][0]["finish_reason"], "tool_calls")
             else:
                 choice = out["choices"][0]
                 self.assertIsNone(choice["message"]["content"])
