@@ -164,8 +164,9 @@ so greedy output is the target's token for token.
 second MLP products MXFP8 as released, the first MLP's NVFP4 codes widened to BF16 on the card), on the main card. The tower's weights stay in page-locked RAM and
 stream in two layers at a time while a request's pictures are encoded, into the prompt path's buffers and the room the
 model budgets beside its caches. When this space holds GGUF weights, encoding borrows it and
-restores the weights at the same addresses before text resumes. Pictures are sized and cut as Meta's
-processor does (cells of 56 pixels); a video is sampled at 2 frames a second (at most 600), each two-frame group one picture
+restores the weights at the same addresses before text resumes. The encoder modules can use up to half of the
+card's reserve. The rest stays available for graphs and scratch. Pictures are sized and cut as Meta's
+processor does (cells of 56 pixels). A video is sampled at 2 frames a second (at most 600), each two-frame group one picture
 with its time in the prompt, each 2 x 2 square of its patches averaged as the release's video compression ratio asks
 ([video](../running.md#video)).
 
