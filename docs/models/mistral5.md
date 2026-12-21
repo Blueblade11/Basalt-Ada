@@ -189,6 +189,16 @@ A peer trades activations with the main card over PCIe on every token, so its li
 both cards on PCIe 5.0 x8, where the peer adds about 7% to conversation decode, and a [community run](../community.md) with the
 peer on PCIe 4.0 x4 (6.8 GB/s) decoded 17% slower than the main card alone.
 
+On Windows, check **Task Manager → Performance → Memory → Committed** when loading stops with free RAM
+remaining. The second number is the current commit limit. Leave room for the engine, the driver and other
+applications. A system-managed page file needs free disk space to grow. The load watchdog allows up to two
+seconds for a temporary commit shortage to clear while physical RAM stays above its floor and commit headroom
+exceeds a quarter of that floor. The planner counts only the commit space currently available.
+
+The `RAM expert tier` startup line reports CUDA-pinned and pageable GiB. The Windows pin budget includes
+a safety ceiling of half physical RAM across cards and a margin of 3 GiB for a private mapping. Shared
+mappings have a separate margin. A larger page file does not raise this pin ceiling.
+
 On Windows the RAM experts are pinned through host VMM, and the shared mapping's limit follows the cards' free memory
 (`(free - 512 MiB) x 24`). A peer filled to its reserve leaves room for only part of the RAM tier, and the layers left pageable
 are copied to the main card at about half the rate in every prompt chunk and keep their experts on the CPU in decode. So with
