@@ -19,7 +19,8 @@ formats. A layer's three MLP projections use PAIR1 together or use NVFP4 togethe
 
 On Ada, decode and prompt use FP16 tensor-core products with on-the-fly trellis decoding. The same pack can run with
 continuous batching, DFlash 2, vision and split GPUs. Single-card fit depends on the pack's rates, context, KV format and
-whether the drafter is loaded. See the [pack format](../model-file/museglimmer.md#stq-packs) and
+whether the drafter is loaded. STQ uses plain decode by default. Add `--spec 16` to load a bundled drafter.
+See the [pack format](../model-file/museglimmer.md#stq-packs) and
 [arithmetic](../precision/museglimmer.md#stq-packs).
 
 For a 12 GB card, start with `2.00bpw-Attn2.50` (7.54 GiB of text weights) and an 8K context.
@@ -155,7 +156,8 @@ slots run, a slot's drafter reads its context from its first drafted round on.
 
 A pack converted with `--drafter` carries Meta's DFlash 2 drafter (`dflash.*`, 1.74 GiB):
 five layers that read the target's hidden rows at layers 1, 13, 25, 37 and 49 and draft a block of 16 tokens in one
-pass. `--spec 16` is the default with such a pack (`--spec 0` decodes plainly); a window checks the drafts against the target,
+pass. NVFP4 packs with a drafter default to `--spec 16`. GGUF and STQ packs default to `--spec 0`.
+When enabled, a window checks the drafts against the target,
 so greedy output is the target's token for token.
 
 ## Images and video
