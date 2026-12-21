@@ -240,6 +240,8 @@ size_t conversation_checkpoint_bytes(const ModelGeometry& g, int64_t layer_lo, i
     if (!conversation_state_sizes(g, z, error)) return 0;
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
+    if (layer_lo == 0 && layer_hi == g.n_layers && basalt::kernels::loop_adapter().loaded())
+        return checkpoint_parts_bytes(z, true, (size_t) effective_n_qsa(g));
     // session_init's carve: the range's QSA ordinals (at least one, which owns the RoPE table) and its GDN rows
     const int64_t I = std::max<int64_t>(g.qsa_interval, 1), q_n = layer_hi / I - layer_lo / I;
     const int64_t qsa = std::max<int64_t>(q_n, g.n_qsa_layers() > 0 ? 1 : 0), gdn = std::max<int64_t>((layer_hi - layer_lo) - q_n, 0);

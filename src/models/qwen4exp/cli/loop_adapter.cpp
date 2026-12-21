@@ -451,6 +451,8 @@ bool load_loop_adapter(const Options& o, const basalt::core::ModelGeometry& g, s
     }
 
     uint64_t h = 14695981039346656037ull;
+    // The same tensor bytes can run with different core bounds, mixer locations or normalization.
+    h = fnv1a_step(h, json_bytes.data(), json_bytes.size());
     h = fnv1a_step(h, st_bytes.data(), st_bytes.size());
     h = fnv1a_step(h, &num_passes, sizeof(num_passes));
     h = fnv1a_step(h, &la.loopcd_omega_, sizeof(la.loopcd_omega_));
