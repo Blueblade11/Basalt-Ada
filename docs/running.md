@@ -195,6 +195,9 @@ The engine's own figures, which the server asks for with `STATS` once the engine
 
 - `/metrics` `experts_map`: `total` experts, and for each sampled one `tier` (0 VRAM, 1 peer card, 2 RAM, 3 file),
   `routed` (decode lookups a second, 0 once nothing runs) and `recent` (its lookups, fading by 0.85 a second).
+- Busy `/slots` rows and `live.queue` entries in `/metrics` and `/api/state/stream` identify generation requests by
+  `request_id` (the response's `X-Request-Id`) and `request_state` (`queued`, `prompt`, `thinking` or `answering`).
+  `/status` shows the newest running request. Use its ID for [Answer Now](configuration/sampling.md#answer-now).
 - `/slots` per slot: `started` (epoch seconds), `path` (the endpoint) and `prompt_ms` (the read time) of the running request;
   for its current or last request `accept_pos` (drafts accepted over offered by draft position) and `accept_hist` (tokens per
   decode window, a sample a second over 60 s); for a model with routed experts `hit`: its windows' lookups split `vram`, `peer`

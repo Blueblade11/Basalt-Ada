@@ -10,11 +10,12 @@ from serve.service_core import done_line, prompt_tokens_seen, request_timings
 class ServiceFinish:
     """Service's request accounting: what a request writes to the status, the totals, the history and the log."""
 
-    def _start_request(self, st, rate, par, wait_key, path, ids, max_new) -> None:
+    def _start_request(self, st, rate, par, wait_key, path, ids, max_new, live=None) -> None:
         """The request leaves the queue and the engine starts reading its prompt."""
         with self.status_lock:
             self.status["queued"] -= 1
             self.waiting.pop(id(wait_key), None)
+            self.slot_requests[id(st)] = live
             st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
                       generated=0, started=time.time(), first_token=None, tool=None, tail="",
                       path=path, prompt_ms=None, decode_ms=None, decoded=None, passes=None, windows=None,
@@ -53,6 +54,7 @@ class ServiceFinish:
         generated ids to print (--debug), else None."""
         timings = None
         with self.status_lock:
+            self.slot_requests.pop(id(st), None)
             if st.get("busy"):
                 # same object as before: no DONE arrived
                 last = dict(getattr(self.engine, "last", {}) or {}) \
