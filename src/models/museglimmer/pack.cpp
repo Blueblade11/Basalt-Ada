@@ -1,0 +1,246 @@
+// src/models/museglimmer/pack.cpp - reads the Muse Glimmer pack's meta section.
+#include "models/museglimmer/pack.hpp"
+
+#include "models/museglimmer/model.hpp"
+
+#include "basalt/model/pack_json.hpp"
+
+#include <charconv>
+#include <string_view>
+#include <utility>
+
+namespace basalt::models::museglimmer {
+namespace {
+
+using core::Json;
+using namespace basalt::model::pack_json;
+
+bool stq_projection(std::string_view name, const Geometry& g, int64_t& rows, int64_t& K) {
+    if (g.native || !name.starts_with("blk.")) return false;
+    name.remove_prefix(4);
+    int layer = 0;
+    const auto [end, ec] = std::from_chars(name.data(), name.data() + name.size(), layer);
+    // Match the decimal layer index used by the loader's tensor lookup.
+    if (ec != std::errc{} || layer < 0 || layer >= g.n_layers || name[0] == '-' ||
+        (end - name.data() > 1 && name[0] == '0'))
+        return false;
+    name.remove_prefix(end - name.data());
+    const int64_t qd = (int64_t) g.n_head * g.hd, kd = (int64_t) g.n_kv * g.hd;
+    if (name == ".attn_qgkv.weight") rows = 2 * qd + 2 * kd, K = g.n_embd;
+    else if (name == ".attn_output.weight") rows = g.n_embd, K = qd;
+    else if (name == ".ffn_gate.weight" || name == ".ffn_up.weight") rows = g.n_ff, K = g.n_embd;
+    else if (name == ".ffn_down.weight") rows = g.n_embd, K = g.n_ff;
+    else return false;
+    return true;
+}
+
+}  // namespace
+
+bool open_pack(const std::string& path, Pack& out, std::string& err) {
+    Pack p;
+    if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
+    const Json& meta = p.file.meta();
+    const Json* arch = meta.get("arch");
+    if (!arch || !arch->is_string() || arch->s != "museglimmer") {
+        err = path + ": not a museglimmer pack";
+        return false;
+    }
+    const Json* kv = meta.get("gguf_kv");
+    const Json* tj = meta.get("tensors");
+    if (!kv || !kv->is_object() || !tj || !tj->is_object()) {
+        err = path + ": meta has no gguf_kv / tensors";
+        return false;
+    }
+    std::string missing;
+    auto k = [&](const std::string& s) {
+        const Json* j = kv->get("museglimmer." + s);
+        if (!j && missing.empty()) missing = "museglimmer." + s;
+        return j;
+    };
+    auto num = [&](const std::string& s) {
+        const Json* j = k(s);
+        return j && j->is_number() ? j->num() : 0.0;
+    };
+    Geometry& g = p.geo;
+    if (const Json* native = kv->get("museglimmer.native_gguf")) g.native = native->b;
+    g.n_layers = (int) num("block_count");
+    g.n_embd = (int) num("embedding_length");
+    g.n_ff = (int) num("feed_forward_length");
+    g.n_head = (int) num("attention.head_count");
+    g.n_kv = (int) num("attention.head_count_kv");
+    g.hd = (int) num("attention.key_length");
+    g.window = (int) num("attention.sliding_window");
+    g.swa = bools(k("attention.sliding_window_pattern"));
+    g.rms_eps = (float) num("attention.layer_norm_rms_epsilon");
+    g.post_eps = (float) num("attention.post_norm_epsilon");
+    g.q_scale = (float) num("attention.q_scale");
+    g.rope_base = (float) num("rope.freq_base");
+    g.out_mult = (float) num("output_multiplier");
+    g.softcap = (float) num("final_logit_softcapping");
+    g.image_token = (int) num("image_token_id");
+    g.context_length = (int64_t) num("context_length");
+    if (const Json* t = kv->get("tokenizer.ggml.tokens")) g.n_vocab = (int) t->count;
+    if (!missing.empty()) {
+        err = path + ": meta.gguf_kv lacks " + missing;
+        return false;
+    }
+    if (g.n_layers <= 0 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.n_embd % 256 || g.n_ff % 256 || g.window <= 0 ||
+        g.softcap <= 0.f || g.rms_eps <= 0.f || g.post_eps <= 0.f || g.q_scale <= 0.f || g.out_mult <= 0.f) {
+        err = path + ": meta.gguf_kv's museglimmer geometry is incomplete";
+        return false;
+    }
+    if (g.hd != kHeadDim || g.n_kv < 1 || g.n_head % g.n_kv || g.n_head > kMaxHeads || g.n_head / g.n_kv > kMaxGroup ||
+        (g.n_head / g.n_kv & (g.n_head / g.n_kv - 1)) || (g.n_head * g.hd) % 256) {
+        err = path + ": a Muse Glimmer attention layout this engine does not run (heads of 128, at most " +
+              std::to_string(kMaxHeads) + " query heads, a power of two up to " + std::to_string(kMaxGroup) + " per key head)";
+        return false;
+    }
+    if (g.native && (g.n_layers != 52 || g.n_embd != 6656 || g.n_ff != 19968 || g.n_vocab != 202048 ||
+                     g.n_head != 32 || g.n_kv != 2 || g.window != 2048)) {
+        err = path + ": expected Glimmer 1.5 30B GGUF geometry";
+        return false;
+    }
+    if (kv->get("museglimmer.dflash.block_count")) {   // the drafter (tools/convert/checkpoint_museglimmer_drafter.py)
+        DraftGeometry& d = g.draft;
+        d.layers = (int) num("dflash.block_count");
+        d.block = (int) num("dflash.block_size");
+        d.mask_id = (int) num("dflash.mask_token_id");
+        d.targets = ints(k("dflash.target_layers"));
+        d.conv_kernel = (int) num("dflash.conv_kernel");
+        d.conv_group = (int) num("dflash.conv_group");
+        d.rank = (int) num("dflash.selector_rank");
+        d.top_k = (int) num("dflash.selector_top_k");
+        d.window = (int) num("dflash.sliding_window");
+        d.n_head = (int) num("dflash.attention.head_count");
+        d.n_kv = (int) num("dflash.attention.head_count_kv");
+        d.hd = (int) num("dflash.attention.key_length");
+        d.n_ff = (int) num("dflash.feed_forward_length");
+        d.rope_base = (float) num("dflash.rope.freq_base");
+        d.eps = (float) num("dflash.attention.layer_norm_rms_epsilon");
+        if (!missing.empty()) {
+            err = path + ": meta.gguf_kv lacks " + missing;
+            return false;
+        }
+        bool targets_ok = (int) d.targets.size() == kTaps;
+        for (int j = 0; targets_ok && j < kTaps; ++j) targets_ok = d.targets[(size_t) j] == kTapLayers[j];
+        if (g.native && (d.layers != 5 || d.n_head != 32 || d.n_kv != 8 || d.n_ff != g.n_ff || d.rank != 256 ||
+                         d.conv_group != 16 || d.window != 2048)) {
+            err = path + ": expected Glimmer 1.5 DFlash GGUF geometry";
+            return false;
+        }
+        if (d.layers < 1 || d.block < 2 || d.block > kRows || d.mask_id < 0 || d.mask_id >= g.n_vocab || !targets_ok ||
+            d.conv_kernel != 2 || d.conv_group < 1 || g.n_embd % d.conv_group || d.hd != 128 || d.n_kv < 1 || d.n_head % d.n_kv ||
+            d.rank % 32 || d.rank < 32 || d.top_k < 1 || d.top_k > 64 || d.window < 1 || d.rope_base <= 0.f || d.eps <= 0.f) {
+            err = path + ": a Muse Glimmer drafter this engine does not run (target layers 1, 13, 25, 37, 49, heads of 128, two-tap "
+                  "convolutions, blocks of at most " + std::to_string(kRows) + " rows)";
+            return false;
+        }
+    }
+    for (const auto& [name, t] : tj->members) {
+        TensorRef r;
+        r.name = name;
+        r.type = t.get("type_id") ? (int) t.get("type_id")->num() : 0;
+        if (const Json* sh = t.get("shape"))
+            for (const Json& dd : sh->items) r.shape.push_back(dd.u64());
+        r.bytes = t.get("bytes") ? (uint64_t) t.get("bytes")->num() : 0;
+        std::string section = "gguf";
+        if (const Json* s = t.get("section"); s && s->is_string()) section = s->s;
+        r.section = section;
+        const core::ModelFile::Section* sec = p.file.find(section);
+        if (!sec) {
+            err = path + ": tensor " + name + " names a missing section " + section;
+            return false;
+        }
+        const Json* off = t.get("offset");
+        if (!off || !off->is_number() || off->u64() > sec->bytes || r.bytes > sec->bytes - off->u64()) {
+            err = path + ": tensor outside its section: " + name;
+            return false;
+        }
+        r.offset = sec->offset + off->u64();
+        int n = 0;
+        if (stq_pair_type(r.type, n)) {
+            if (section != "stq") {
+                err = path + ": STQ_PAIR1 tensor " + name + " must live in section stq, got " + section;
+                return false;
+            }
+            if (r.shape.size() != 2) {
+                err = path + ": STQ_PAIR1 tensor " + name + " needs a 2-D shape [K, rows]";
+                return false;
+            }
+            int64_t rows = 0, K = 0;
+            if (!stq_projection(name, g, rows, K) || K <= 0 || rows <= 0 || K % 128 || rows % 128 ||
+                r.shape[0] != (uint64_t) K || r.shape[1] != (uint64_t) rows) {
+                err = path + ": invalid Muse Glimmer STQ_PAIR1 projection or shape: " + name;
+                return false;
+            }
+            if ((uint64_t) rows > UINT64_MAX / (uint64_t) K / (uint64_t) n) {
+                err = path + ": STQ_PAIR1 tensor " + name + " has a geometry too large to size";
+                return false;
+            }
+            const uint64_t want = stq_pair_blob_bytes(rows, K, n);
+            if (r.bytes != want) {
+                err = path + ": STQ_PAIR1 tensor " + name + " has " + std::to_string(r.bytes) + " bytes, expected " +
+                      std::to_string(want) + " for rate n=" + std::to_string(n);
+                return false;
+            }
+            if (const Json* rn = t.get("rate_n"); rn && (!rn->is_number() || rn->num() != n)) {
+                err = path + ": STQ_PAIR1 tensor " + name + " rate_n does not match type_id rate " + std::to_string(n);
+                return false;
+            }
+            if (off->u64() % 256 != 0) {
+                err = path + ": STQ_PAIR1 tensor " + name + " offset is not 256-byte aligned";
+                return false;
+            }
+            r.rate_n = n;
+            p.has_stq = true;
+        }
+        p.tensors.emplace(name, std::move(r));
+    }
+    if (p.has_stq) {
+        const Json* sm = meta.get("stq");
+        if (!sm || !sm->is_object()) {
+            err = path + ": STQ pack has no meta.stq";
+            return false;
+        }
+        auto eq = [&](const char* k, const char* want) {
+            const Json* j = sm->get(k);
+            return j && j->is_string() && j->s == want;
+        };
+        if (!eq("format", "stq dense pair1 v1") || !eq("codebook", "pair1-w16-v1") ||
+            !eq("codebook_digest", "c089b4eb") || !eq("tile_order", "pair_major")) {
+            err = path + ": meta.stq does not name dense pair1-w16-v1 / pair_major / c089b4eb";
+            return false;
+        }
+        if (const Json* h = sm->get("hadamard"); !h || !h->is_number() || h->num() != 128) {
+            err = path + ": meta.stq.hadamard must be 128";
+            return false;
+        }
+        if (!p.file.find("stq.layout")) {
+            err = path + ": STQ pack has no stq.layout section";
+            return false;
+        }
+        std::vector<uint8_t> layout;
+        if (!p.file.read("stq.layout", layout, err)) return false;
+        const std::string text((const char*) layout.data(), layout.size());
+        if (text.rfind("# stq dense pair1 v1", 0) != 0 || text.find("codebook=pair1-w16-v1") == std::string::npos ||
+            text.find("tile_order=pair_major") == std::string::npos || text.find("digest=c089b4eb") == std::string::npos) {
+            err = path + ": stq.layout does not carry the dense pair1-w16-v1 header";
+            return false;
+        }
+        // The fused MLP consumes all three projections in the same weight format.
+        for (int l = 0; l < g.n_layers; ++l) {
+            const std::string b = "blk." + std::to_string(l) + ".";
+            int stq_ffn = 0;
+            for (const char* proj : {"ffn_gate.weight", "ffn_up.weight", "ffn_down.weight"})
+                if (const TensorRef* t = p.find(b + proj)) stq_ffn += t->rate_n != 0;
+            if (stq_ffn != 0 && stq_ffn != 3) {
+                err = path + ": " + b + "ffn requires gate, up and down in STQ_PAIR1 when any is in STQ_PAIR1";
+                return false;
+            }
+        }
+    }
+    out = std::move(p);
+    return true;
+}
+
+}  // namespace basalt::models::museglimmer

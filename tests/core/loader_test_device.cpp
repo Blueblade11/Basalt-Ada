@@ -33,6 +33,16 @@ void device(const TestFile& f) {
         std::printf("loader_test: no CUDA device, the device cases are not run\n");
         return;
     }
+    {   // the device cases stage through device buffers; on a card another process fills, they skip instead of failing
+        void* probe = nullptr;
+        if (cudaMalloc(&probe, 256u << 20) == cudaSuccess) {
+            cudaFree(probe);
+        } else if (cudaGetLastError() == cudaErrorMemoryAllocation) {
+            std::printf("loader_test: not enough device memory, the device cases are not run\n");
+            (void) cudaGetLastError();
+            return;
+        }
+    }
     {   // a valid device then the first invalid ordinal, starting on another card when available
         int count = 0, original = 0;
         void* d = nullptr;
@@ -133,6 +143,27 @@ void device(const TestFile& f) {
             it.dev = (uint8_t*) arena + i * kSlot;
             plan.add(it);
         }
+        // The host run covers the same blobs in file order, unlike the device slots.
+        // A second destination for one blob and a partially covered range need their own reads.
+        std::vector<uint8_t> mirror(kCount * kBlob), duplicate(kBlob), partial(kBlob + 1);
+        auto host = [&](uint64_t off, std::vector<uint8_t>& dst) {
+            LoadItem it;
+            it.file = file;
+            it.off = off;
+            it.bytes = dst.size();
+            it.host = dst.data();
+            plan.add(it);
+        };
+        host(kBase, mirror);
+        host(kBase, duplicate);
+        host(kBase + (kCount - 1) * kBlob, partial);
+        plan.after_reads([&](std::string&) {
+            check(std::memcmp(mirror.data(), f.bytes.data() + kBase, mirror.size()) == 0, "host mirror before steps");
+            check(std::memcmp(duplicate.data(), f.bytes.data() + kBase, duplicate.size()) == 0, "second host copy");
+            check(std::memcmp(partial.data(), f.bytes.data() + kBase + (kCount - 1) * kBlob, partial.size()) == 0,
+                  "partial host range");
+            return true;
+        });
         Loader loader(3);
         std::string err;
         check(loader.run(plan, err), "unaligned blob run");

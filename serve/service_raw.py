@@ -20,7 +20,8 @@ class ServiceRaw:
     """Service's raw run: the request loop of /v1/completions and the KoboldAI routes."""
 
 
-    def run_raw(self, text, max_new, sampling, cancel, session=None, live=None) -> Iterator[tuple[str, object]]:
+    def run_raw(self, text, max_new, sampling, cancel, session=None, live=None,
+                pin_session=False) -> Iterator[tuple[str, object]]:
         """The raw-completion path (/v1/completions, /api/v1/generate): `text` is the model's prompt as sent -
         no template, no thinking, no tool parsing; what the model writes is what the client gets.  Yields
         ("piece", str) per decoded piece, ("ping", None) as heartbeat, ("done", {...}) last (finish,
@@ -40,14 +41,14 @@ class ServiceRaw:
         counted_last = engine_last0
         path = getattr(self.request_ctx, "path", None) or "/v1/completions"
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
-        stamps, takes_stamps = {}, "stamps" in inspect.signature(self.engine.generate).parameters   # as in run()
+        params = inspect.signature(self.engine.generate).parameters
+        stamps, takes_stamps = {}, "stamps" in params
         kv_refused = None
         emb = getattr(self.embeddings, "path", None)
         with self.status_lock:
             self.status["queued"] += 1
-            if not par:
-                self.waiting[id(wait_key)] = {"api": "completions", "model": self.model,
-                                              "prompt_tokens": len(ids), "started": time.time()}
+            self.waiting[id(wait_key)] = {"api": "completions", "model": self.model,
+                                          "prompt_tokens": len(ids), "started": time.time(), "live": live}
         try:
             try:
                 open_gate = yield from self._vram_gate(cancel)
@@ -96,6 +97,7 @@ class ServiceRaw:
                     with (self.fifo if par else contextlib.nullcontext()):
                         self.ensure_loaded()
                     with self.status_lock:
+                        self.slot_requests[id(st)] = live
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                   started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,
                                   slot=None, reused=None, thread=threading.get_ident(), api="completions",
@@ -108,6 +110,8 @@ class ServiceRaw:
                     if not takes_stamps:
                         stamps["admitted"] = st["started"]
                     more = {"stamps": stamps} if takes_stamps else {}
+                    if pin_session and "pin_session" in params:
+                        more["pin_session"] = True
                     before = getattr(self.engine, "last", None)
                     if live is not None:
                         live.state = "prompt"
@@ -139,6 +143,8 @@ class ServiceRaw:
                                     finish = "stop"
                                     break
                                 n += 1
+                                if live is not None and n == 1:
+                                    live.state = "answering"
                                 seg.append(t)
                                 piece = detok.push(t)
                                 if stops is not None:
@@ -216,7 +222,10 @@ class ServiceRaw:
                     finish = "disconnect"
                     raise
                 finally:
+                    if live is not None:            # generation is over: answer now hears "finished" from here on
+                        live.state = "finished"
                     with self.status_lock:
+                        self.slot_requests.pop(id(st), None)
                         if st.get("busy"):
                             last = dict(getattr(self.engine, "last", {}) or {}) \
                                 if getattr(self.engine, "last", None) is not engine_last0 else {}
