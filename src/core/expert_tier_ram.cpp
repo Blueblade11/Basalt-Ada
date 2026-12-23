@@ -187,7 +187,10 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
 
 bool ExpertTier::attach(std::string& err) {
     if (!land_ram(err)) return false;
-    if (homes_.main == 0) seed_copies(0, /*base_shares=*/true);
+    if (homes_.main == 0 && !seed_copies(0, /*base_shares=*/true)) {
+        err = s_.name + ": failed to seed the VRAM expert tier";
+        return false;
+    }
     promoted_ = 0;
     if (!plan_ext(err) || !open_route(err)) return false;   // after the RAM tier is pinned: its registration takes VRAM too
     open_fetch_scratch();
@@ -342,17 +345,29 @@ kernels::ResidentTabs ExpertTier::held_tabs(int layer) const {
 bool ExpertTier::land_ram(std::string& err) {
     if (!ram_queued_) return true;
     if (cover_ > 0) {
-        uint64_t host_pinned = 0;
-        for (const auto& a : ram_allocations_)
-            if (a.allocation_pinned()) host_pinned += a.capacity();
         ram_pins_ = core::pin_ram_spans(ram_allocations_, /*mapped=*/false);
-        if (host_pinned)
-            basalt::log::info(s_.area.c_str(), "RAM expert tier: %.2f GiB CUDA-pinned through host VMM", host_pinned / 1073741824.0);
+        // Count the usable spans. Host VMM rounds capacity up to whole pages.
+        uint64_t pinned = 0, pageable = 0, vmm = 0;
         int unpinned = 0;
-        for (const core::RamPin& p : ram_pins_) unpinned += p.registered_bytes == 0;
-        if (unpinned > 0)
-            basalt::log::warn(s_.area.c_str(), "RAM expert tier: %d of %d layers not pinned, locked: %s", unpinned, n_layers_,
-                              ram_pins_[(size_t) n_layers_ - 1].lock_note.c_str());
+        const core::RamPin* first = nullptr;
+        for (size_t i = 0; i < ram_pins_.size(); ++i) {
+            const auto& a = ram_allocations_[i];
+            const auto& pin = ram_pins_[i];
+            const uint64_t used = std::min<uint64_t>(a.bytes(), pin.registered_bytes);
+            pinned += used;
+            pageable += a.bytes() - used;
+            if (a.allocation_pinned()) vmm += used;
+            if (used < a.bytes()) {
+                ++unpinned;
+                if (!first) first = &pin;
+            }
+        }
+        constexpr double GiB = 1073741824.0;
+        basalt::log::info(s_.area.c_str(), "RAM expert tier: %.2f GiB CUDA-pinned (%.2f GiB through host VMM), %.2f GiB pageable",
+                          pinned / GiB, vmm / GiB, pageable / GiB);
+        if (first)
+            basalt::log::warn(s_.area.c_str(), "RAM expert tier: %d of %d layers partly or fully pageable, first lock: %s",
+                              unpinned, n_layers_, first->lock_note.c_str());
         // Pinned past what the driver backs, the runtime stops answering on every card, and returning the pages does not
         // bring it back: the start ends here rather than at the first request.
         std::vector<int> cards{-1};   // the main card is the current one
@@ -577,41 +592,26 @@ void ExpertTier::set_base(int64_t per_layer) {
 }
 
 // Copies the most routed RAM tier experts the main card does not hold yet into `n` slots of each layer.
-void ExpertTier::seed_copies(int64_t n_each, bool base_shares) {
-    const int64_t nb = base_slots();
+void ExpertTier::seed_copies_enqueue(int64_t n_each, bool base_shares) {
+    if (!base_ready()) return;
     const bool sized = !base_cap_.empty() || !ext_cap_.empty();
     for (int l = 0; l < n_layers_; ++l) {
         const int64_t n = base_shares ? base_n(l) : n_each;
-        const int64_t lo = base_lo_[(size_t) l], xlo = nb + (int64_t) l * ext_per_layer_;
-        auto has_empty_for = [&](int e) {
-            const uint64_t need = blob_bytes_at(l, e);
-            for (int64_t s = lo; s < lo + live_n(l); ++s)
-                if (owner_[(size_t) s] < 0 && slot_cap(l, (int32_t) s) >= need) return true;
-            for (int64_t s = xlo; ext_per_layer_ && s < xlo + ext_per_layer_; ++s)
-                if (owner_[(size_t) s] < 0 && slot_cap(l, (int32_t) s) >= need) return true;
-            return false;
-        };
         for (int64_t r = 0, placed = 0; r < n_expert_ && placed < n; ++r) {
             const int e = ranked(l, (int) r);
             if (!pinned(l, e) || res_[(size_t) l * n_expert_ + e] >= 0) continue;
-            if (sized && !has_empty_for(e)) continue;
-            ++tick_;
-            if (claim(l, e, blob_of(l, e), copy_stream_) < 0) {
-                if (const cudaError_t ce = cudaStreamSynchronize(copy_stream_); ce != cudaSuccess)
-                    basalt::log::error(s_.area.c_str(), "tier seed copy sync: %s", cudaGetErrorString(ce));
-                land_all();
-                ++tick_;
-                if (claim(l, e, blob_of(l, e), copy_stream_) < 0) {
-                    if (sized) continue;
-                    return;
-                }
+            if (!bulk_place(l, e)) {
+                if (sized) continue;
+                break;
             }
             ++placed;
         }
     }
-    if (const cudaError_t ce = cudaStreamSynchronize(copy_stream_); ce != cudaSuccess)
-        basalt::log::error(s_.area.c_str(), "tier seed sync: %s", cudaGetErrorString(ce));
-    land_all();
+}
+
+bool ExpertTier::seed_copies(int64_t n_each, bool base_shares) {
+    seed_copies_enqueue(n_each, base_shares);
+    return finish_bulk();
 }
 
 }  // namespace basalt::core

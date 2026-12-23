@@ -208,6 +208,7 @@ class DmtpAttachTest(unittest.TestCase):
         with mock.patch.object(D, "read_header", return_value=fake_header()):
             with redirect_stdout(io.StringIO()):
                 D.add_dmtp(self.args(undo_dir=str(self.t / "undo-spaced")))
+        self.assertTrue(ModelFile(str(self.pack)).verify("dmtp"))
 
     def test_the_last_target_layer_is_allowed(self):
         self.assertEqual(self.record()["target_layers"][-1], N_LAYERS - 1)

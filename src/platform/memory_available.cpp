@@ -2,6 +2,7 @@
 // This file: the memory the host can give (the cgroup and /proc readers), the RAM budget, the memory watchdog and the
 // RAM guard.
 #include "memory_internal.hpp"
+#include "basalt/platform/load_pressure.hpp"
 
 namespace basalt::platform {
 
@@ -14,21 +15,20 @@ uint64_t less_cma(uint64_t avail, uint64_t cma_free, uint64_t cma_total) {
 
 #if defined(_WIN32)
 namespace {
-/// The two figures the sizing reads, from one query: available and total physical RAM in bytes. Both are 0 when the
-/// query fails, which the callers read as unknown rather than as none.
-void memory_status(uint64_t& avail, uint64_t& total) {
+/// Free physical RAM and remaining commit from the same Windows reading, in bytes.
+bool memory_status(uint64_t& physical, uint64_t& commit) {
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof ms;
-    if (!GlobalMemoryStatusEx(&ms)) { avail = 0; total = 0; return; }
-    avail = (uint64_t) ms.ullAvailPhys;
-    total = (uint64_t) ms.ullTotalPhys;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    physical = ms.ullAvailPhys;
+    commit = ms.ullAvailPageFile;
+    return true;
 }
 
 // The OS's own reading, before a container limit lowers it (available_memory).
 uint64_t os_available_memory() {
-    uint64_t avail = 0, total = 0;
-    memory_status(avail, total);
-    return avail;
+    uint64_t physical = 0, commit = 0;
+    return memory_status(physical, commit) ? capped_commit_available(physical, commit) : 0;
 }
 uint64_t os_pinnable_memory() { return os_available_memory(); }
 }  // namespace
@@ -144,6 +144,8 @@ struct LoadMemorySample {
     uint64_t host_available = 0;
     const char* source = "OS";
     std::filesystem::path group{};
+
+    uint64_t commit = ~uint64_t(0);
 
     void limited_by(uint64_t room, uint64_t available, const char* metric, const std::filesystem::path& path) {
         if (room >= available || room >= floor) return;
@@ -278,6 +280,13 @@ bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, c
 }
 
 uint64_t sample_available_memory(LoadMemorySample* sample = nullptr) {
+#if defined(_WIN32)
+    if (sample) {
+        if (!memory_status(sample->host_available, sample->commit)) return 0;
+        if (sample->commit < sample->host_available) sample->source = "Windows commit";
+        return capped_commit_available(sample->host_available, sample->commit);
+    }
+#endif
     HostMemory m;
     if (read_host_available_memory(m, "", "", "", sample)) return m.available;
     const uint64_t available = os_available_memory();
@@ -337,14 +346,18 @@ struct MemoryWatchdog {
             stop = false;
         }
         thread = std::thread([this, floor_bytes] {
+            CommitRetry retry;
             for (;;) {
                 {
                     std::lock_guard<std::mutex> lk(wait_mu);
                     if (stop) return;
                 }
+                if (crash_in_progress()) return;
                 LoadMemorySample sample{floor_bytes};
                 const uint64_t avail = sample_available_memory(&sample);
-                if (avail > 0 && avail < floor_bytes) {
+                if (crash_in_progress()) return;
+                const bool defer = retry.defer(sample.host_available, sample.commit, floor_bytes);
+                if (avail > 0 && avail < floor_bytes && !defer) {
                     const auto group = sample.group.string();
                     const uint64_t reserve = ram_reserve();
                     basalt::log::info("basalt", "RAM load check: %llu MiB available (%s%s%s), %llu MiB on host, "
@@ -352,10 +365,17 @@ struct MemoryWatchdog {
                                       (unsigned long long) (avail >> 20), sample.source, group.empty() ? "" : " at ",
                                       group.c_str(), (unsigned long long) (sample.host_available >> 20),
                                       (unsigned long long) (floor_bytes >> 20), (unsigned long long) (reserve >> 20));
-                    basalt::log::error("basalt", "%s",
-                                       ram_exhausted_message(avail, g_resident_mode.load(), g_resident_copy.load(),
-                                                             reserve).c_str());
+                    if (sample.commit < sample.host_available) {
+                        basalt::log::error("basalt", "Low Windows commit headroom while loading (%llu MiB of physical RAM free)%s. "
+                                           "Check the page file and free disk space or close other applications.",
+                                           (unsigned long long) (sample.host_available >> 20), commit_headroom_note().c_str());
+                    } else {
+                        basalt::log::error("basalt", "%s",
+                                           ram_exhausted_message(avail, g_resident_mode.load(), g_resident_copy.load(),
+                                                                 reserve).c_str());
+                    }
                     std::fflush(basalt::log::stream());
+                    if (crash_in_progress()) return;
                     hard_exit(1);
                 }
                 std::unique_lock<std::mutex> lk(wait_mu);
@@ -488,17 +508,17 @@ std::atomic<bool> g_guard_on{false};
 std::atomic<RamLevel> g_guard_level{RamLevel::Ok};
 std::atomic<uint64_t> g_guard_floor{0};
 std::atomic<uint64_t> g_guard_drops{0};
-std::atomic<bool> g_guard_paused{false};
+RamGuardEpoch g_guard_epoch;
 std::mutex g_guard_mu;   // the reading behind the level
 uint64_t g_guard_avail = 0;
+uint64_t g_guard_sample_floor = 0;
 MemoryStalls g_guard_stalls;
 std::mutex g_judge_mu;   // one judgement at a time: the guard's thread, or an unpause
 RamLevel g_judged = RamLevel::Ok;   // the level the last judgement left (under g_judge_mu)
 BelowFloorClock g_below;            // how long the reading has been below the floor (under g_judge_mu)
 
-// Judges the reading `avail` against the floor: sets the level, counts a drop below the floor, logs a change.
+// Judges the reading against the floor under g_judge_mu: sets the level, counts drops and logs changes.
 void guard_judge(uint64_t avail) {
-    std::lock_guard<std::mutex> judge(g_judge_mu);
     const uint64_t floor = g_guard_floor.load();
     const uint64_t hard = ram_hard_floor(floor);
     // the stall reading only matters below the floor
@@ -511,10 +531,11 @@ void guard_judge(uint64_t avail) {
     {
         std::lock_guard<std::mutex> lock(g_guard_mu);
         g_guard_avail = avail;
+        g_guard_sample_floor = floor;
         g_guard_stalls = stalls;
+        if (was == RamLevel::Ok && level != RamLevel::Ok) g_guard_drops.fetch_add(1);
+        g_guard_level = level;
     }
-    if (was == RamLevel::Ok && level != RamLevel::Ok) g_guard_drops.fetch_add(1);
-    g_guard_level = level;
     const unsigned long long mib = (unsigned long long) (avail >> 20);
     if (was == RamLevel::Ok && level != RamLevel::Ok)
         basalt::log::warn("basalt", "RAM low: %llu MiB free < %llu MiB guard", mib, (unsigned long long) (floor >> 20));
@@ -580,7 +601,8 @@ void start_ram_guard(uint64_t floor_bytes) {
         auto last_reclaim = std::chrono::steady_clock::now();
 #endif
         for (;;) {
-            if (g_guard_paused.load()) {
+            const uint64_t epoch = g_guard_epoch.sample();
+            if (RamGuardEpoch::paused(epoch)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
@@ -609,7 +631,10 @@ void start_ram_guard(uint64_t floor_bytes) {
                 }
             }
 #endif
-            guard_judge(avail);
+            {
+                std::lock_guard<std::mutex> judge(g_judge_mu);
+                if (g_guard_epoch.accepts(epoch)) guard_judge(avail);
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     }).detach();   // runs for the life of the process
@@ -619,7 +644,9 @@ RamLevel ram_guard_level(uint64_t* avail, uint64_t* floor, MemoryStalls* stalls)
     if (avail || stalls) {
         std::lock_guard<std::mutex> lock(g_guard_mu);
         if (avail) *avail = g_guard_avail;
+        if (floor) *floor = g_guard_sample_floor;
         if (stalls) *stalls = g_guard_stalls;
+        return g_guard_level.load(std::memory_order_relaxed);
     }
     if (floor) *floor = g_guard_floor.load();
     return g_guard_level.load(std::memory_order_relaxed);
@@ -628,15 +655,14 @@ RamLevel ram_guard_level(uint64_t* avail, uint64_t* floor, MemoryStalls* stalls)
 uint64_t ram_guard_drops() { return g_guard_drops.load(); }
 
 void ram_guard_pause(bool paused) {
-    if (paused) {
-        g_guard_paused = true;
-        return;
-    }
-    if (g_guard_paused.load()) {
-        std::lock_guard<std::mutex> judge(g_judge_mu);
+    std::lock_guard<std::mutex> judge(g_judge_mu);
+    if (paused == RamGuardEpoch::paused(g_guard_epoch.sample())) return;
+    if (!paused) {
         g_below = BelowFloorClock{};   // a sleep is not time spent below the floor
+        // Publish the fresh judgement before a new polling period begins.
+        if (g_guard_on.load()) guard_judge(available_memory());
     }
-    if (g_guard_paused.exchange(false) && g_guard_on.load()) guard_judge(available_memory());
+    g_guard_epoch.set_paused(paused);
 }
 
 }  // namespace basalt::platform
