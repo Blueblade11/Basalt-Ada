@@ -68,7 +68,14 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   (counted as they are allocated) holds residual streams for, about 0.56 GiB a full chunk; when a full chunk cannot fit,
   more, smaller chunks share it. Each layer stages its experts once for the pass while each chunk keeps its own residual
   streams and positions. If even one chunk cannot fit, the engine halves its width and tries to fit the extra streams
-  again at that width.
+  again at that width. When two layers' staging does not fit at the minimum chunk width either, the read runs as decode
+  windows. With `--prompt-tight-staging` ([quality cost](../precision/mistral5.md#tight-staging)), such a read stays in
+  chunks where a smaller staging fits (not for a pack without MXFP4 experts on one card): with more than 64 of a layer's
+  experts off one card, all MXFP4, each layer's experts are staged in slices of 64, one chunk a pass, as wide as fits in
+  steps of 512 rows; otherwise (64 or fewer, a second card, or experts that are not MXFP4) it stages one layer at a time,
+  and keeps to that where it fits even if making room for it takes a layer past 64.
+  Where slices apply (the first case) only they are tried: a read whose slices do not fit runs as windows, though one
+  layer's staging (under 128 experts) might have fitted. The flag has no effect with `--gpu-mode tensor`.
   A final tail of up to 320 rows with off-card experts or 32 rows with all experts on the card stays on the decode windows.
   A last piece above that, of up to 4,096 rows, is not counted among the three chunks: it joins the read's last pass as one more
   chunk, with a stream of its own sized to it (at most about 0.14 GiB), so it does not make a pass, and a sweep of the staging, of its own.
@@ -92,7 +99,7 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   through mapped memory while the card computes its own. When there is room for copies, experts a conversation keeps
   routing to can replace cached copies of experts it stopped using.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
-  two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,
+  ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,
   otherwise through a page-locked host buffer. The expert hidden rows reuse the mixer's projection buffer, and DeltaProduct and
   sparse attention share scratch because only one runs in each block. The buffers and staging can borrow VRAM from
   cached copies until decode starts. Expert homes stay in place. If even a 512-row chunk cannot fit, the engine

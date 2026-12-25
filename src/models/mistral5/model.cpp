@@ -165,6 +165,10 @@ bool Mistral5Model::experts_off() const {
     return tp2_ ? (tp_experts_ && tp_experts_->off_card()) : (experts_ && experts_->off_card());
 }
 
+bool& prompt_tight_staging() {
+    static bool on = false;
+    return on;
+}
 std::string& draft_vocab_file() {
     static std::string path;
     return path;

@@ -76,7 +76,8 @@ public:
     bool reads_beside(const program::CommonOptions&) const override { return false; }
     // --kv: the sparse attention's caches, the release's FP8 rows or int8 rows of the same size
     model::KvFormats kv_formats() const override { return {{"fp8"}, {"int8"}}; }
-    // --draft-vocab: the MTP head's tokens; --diag-tensor-link: the tensor pair's link
+    // --draft-vocab: the MTP head's tokens; --diag-tensor-link: the tensor pair's link; --prompt-tight-staging: see
+    // PromptPath::begin
     bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs&, program::CommonOptions&, int&) const override {
         if (row.id == model::Flag::draft_vocab) {
             draft_vocab_file() = value.text;
@@ -86,12 +87,18 @@ public:
             tensor_link_mode() = value.text;
             return true;
         }
+        if (row.id == model::Flag::prompt_tight_staging) {
+            prompt_tight_staging() = true;
+            return true;
+        }
         return false;
     }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt mistral5")) return code;
         // the MTP block drafts its depth of tokens after the anchor unless --spec caps it
         if (!o.spec_given) o.spec = 4;
+        if (prompt_tight_staging())
+            o.lossy.push_back({"--prompt-tight-staging", "--prompt-tight-staging reads long prompts in chunks where the default uses decode windows"});
         return std::nullopt;
     }
     // </s> ends a reply, [INST] opens a user turn, runs of [IMG] hold a picture's rows.
