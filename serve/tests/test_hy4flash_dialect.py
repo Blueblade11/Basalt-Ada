@@ -99,6 +99,13 @@ class Reference(unittest.TestCase):
         self.assertEqual(fresh.tags.suffix, OFFICIAL_SUFFIX)
         self.assertEqual(suffix_of(pack_template()), PACK_SUFFIX)
 
+    def test_a_commented_suffix_does_not_override_the_dialect_s(self):
+        dialect = Hy4Flash(suffix_of(pack_template()))
+        commented = '{# {% set HYTK = ":other" %} #}{{ messages }}'
+        self.assertEqual(dialect.template(commented).source, commented)
+        self.assertEqual(dialect.tags.suffix, PACK_SUFFIX)
+        self.assertEqual(suffix_of(commented), OFFICIAL_SUFFIX)
+
 
 class Controls(unittest.TestCase):
     """The API's reasoning and thinking controls as the template's `reasoning_effort` and `preserved_thinking`."""
