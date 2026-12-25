@@ -9,6 +9,7 @@
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/route_lossy.hpp"
 #include "basalt/kernels/router.hpp"
 #include "basalt/kernels/row_norm.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -47,20 +48,21 @@ bool Session::check(std::string& err) {
 
 // A window of `rows` rows at pos0 (rows <= w_.R): its graph by shape, launched once its staging is out. `embeds`
 // (device rows) stand in for the tokens' embeddings, launched direct.
-bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead) {
+bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead, bool decode) {
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
     stage(w_, tokens, rows, pos0);
     const int64_t keys = keys_of(pos0 + rows - 1);
     lookups_ += (int64_t) rows * g_.n_used * g_.n_moe;
     bool ok = true;
+    const DropTail filter(drop_tail_, decode && ex->tier()->route_lossy());
     try {
         const bk::PdlScope pdl(true, true);   // the window's kernels launch in the shadow of the ones before them
         if (embeds) {
             replicate_streams(embeds, rows, g_.n_embd, w_.streams, stream_);
             body(w_, rows, head, keys, true, -1, vhead);
         } else {
-            const uint64_t key = single_window_graph_key(keys, ex->all_on_card(), head, rows, vhead);
+            const uint64_t key = single_window_graph_key(keys, ex->all_on_card(), head, rows, vhead, drop_tail_);
             auto it = graphs_.find(key);
             if (it != graphs_.end()) {
                 ok = it->second.launch(stream_, err);
@@ -331,6 +333,23 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
     bf16(w, mw.lat_up.w, E, LT, w.latn, rows, out, E);
 }
 
+// --route-tail-skip (lossy) over a decode window's routes, each session's window on its own, as it would be solo: the rule looks at
+// every entry of a window that names an expert. A window of more than kRows rows is filtered kRows rows at a time.
+void Session::drop_tail(int layer, int32_t* ids, float* weights, int rows) {
+    const core::ExpertTier* tier = m_.experts()->tier();
+    const bk::ResidentTabs held = tier->held_tabs(layer);
+    const int k = g_.n_used;
+    const auto drop = [&](int row0, int n) {
+        for (int r = row0; r < row0 + n; r += kRows)
+            bk::route_tail_skip(ids + (size_t) r * k, weights + (size_t) r * k, held, std::min(kRows, row0 + n - r) * k, k,
+                                tier->route_tail_skip(), g_.n_expert, tier->route_counts(), stream_, bk::kRouteTailSkipWide);
+    };
+    if (segs_.empty()) drop(0, rows);
+    else
+        for (const Seg& sg : segs_)
+            if (!sg.prompt) drop(sg.row0, sg.rows);
+}
+
 // A window's routed experts: the router, the latent projection and what leaves the card (the doorbell), then the card's own
 // experts from the tier's table. Those off the card are rung through the doorbell (merged by moe_finish); without `ring` (the
 // drafter's: a draft only has to be likely, and the window verifies it) those in RAM add nothing and a second card's still come
@@ -354,6 +373,7 @@ const int32_t* Session::moe_route(Work& w, const MoeWeights& mw, const float* x,
         bk::router_bf16(x, mw.router.w, mw.bias, rows, ra, w.rlog, ids, w.rw, stream_);
         bf16(w, mw.lat_down.w, LT, E, x, rows, w.lat, LT);
     }
+    if (drop_tail_ && ring) drop_tail(mw.layer, ids, w.rw, rows);
     if (ring) ex.peer_send(mw.layer, rows, w.lat, ids, stream_);   // the second card starts before the card's own experts
     if (off) ex.ring(mw.layer, rows, w.lat, stream_);
     else if (ex.off_card()) {   // the cards' alone: a second card's pairs through the doorbell, the RAM tier's left out

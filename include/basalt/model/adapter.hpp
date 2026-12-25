@@ -143,6 +143,7 @@ struct DecodeRequest {
     const kernels::SamplerParams* sampling = nullptr;   ///< how next_token is drawn (null: greedy)
     const int32_t* history = nullptr; ///< per row, the last `history_len` tokens the pick follows (host), for the penalties
     int history_len = 0;
+    bool prompt_rows = false;         ///< the rows are a prompt's, read as a window: a lossy routing flag may leave them exact
     /// Rows 1 .. n_tokens-1 are the drafts the session's own drafter left last (draft_end), in order. A sampled window may
     /// then keep each by the drafter's proposal (speculative sampling) instead of comparing it with its own draw.
     bool drawn_drafts = false;
@@ -686,6 +687,8 @@ public:
     virtual KvFormats kv_formats() const { return {}; }
     /// The verify window a start with these flags runs (0: plain decode), once finish_flags() has run.
     virtual int planned_spec(const program::CommonOptions& o) const;
+    /// False when --route-tail-skip cannot run on more than one card.
+    virtual bool route_tail_skip_multi_card() const { return true; }
     /// The flags the quality gate starts this model with, space separated.
     virtual const char* quality_flags() const { return ""; }
     /// The widest window the gate scores on this model; 0 takes what the request asks.

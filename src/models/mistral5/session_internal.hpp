@@ -299,6 +299,7 @@ private:
         Session* s;
         int row0, rows;
         int64_t pos, keys;
+        bool prompt = false;   // a prompt's rows: --route-tail-skip leaves them exact
     };
     const SdsaCache& seg_cache(const Seg& sg, int state) const;
     void stage_row_kv(int slot, bool mtp);
@@ -320,7 +321,8 @@ private:
     void stage(Work& w, const int32_t* tokens, int rows, int64_t pos0);
     /// `vhead`: the head in its two stages, exact only on the rows a greedy pick or a list of at most kSamplerNarrowMax reads
     /// (1), or those and every row within kVheadDepth of the best (2: min_p with no top_k).
-    bool forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead = 0);
+    /// `decode`: a decode window, whose routes --route-tail-skip may filter (a prompt's rows and the drafter's never are).
+    bool forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead = 0, bool decode = false);
     /// The last window's logits exact on every row: the whole head again over the rows' states after a two-stage one.
     bool ensure_exact_logits(std::string& err);
     bool check(std::string& err);
@@ -340,6 +342,7 @@ private:
     /// `choose`: a prompt chunk's choices and latents only, its experts run with the pass's (PromptPath::experts_pass).
     void moe_start(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, bool choose = false);
     void moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, float* out, const Mx8* warm = nullptr);
+    void drop_tail(int layer, int32_t* ids, float* weights, int rows);   // --route-tail-skip over the window's routes
     const int32_t* moe_route(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring);
     void decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t* ids);
     int chunk_from() const;
@@ -464,6 +467,14 @@ private:
     size_t gs_floats_ = 0;
     std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: keys' bound, head rows, rows
     std::set<uint64_t> direct_;
+    bool drop_tail_ = false;   // the window being launched is a decode one under --route-tail-skip
+    struct DropTail {   // drop_tail_ for one window's launches
+        bool& on;
+        DropTail(bool& flag, bool value) : on(flag) { on = value; }
+        ~DropTail() { on = false; }
+        DropTail(const DropTail&) = delete;
+        DropTail& operator=(const DropTail&) = delete;
+    };
     std::set<uint64_t> nocapture_;   // shapes whose graph found no device memory: they run direct
     float* logits_ = nullptr;                // [w_.R][V]
     float* lp_ = nullptr;

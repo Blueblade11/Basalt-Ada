@@ -217,6 +217,12 @@ lookups itself. That takes more RAM (the start line "RAM expert tier" gives it);
   the reply, including cycles and numbers that advance by a constant step. The model verifies every token and
   keeps only the matching prefix. Sampling and grammars keep the ordinary window.
 - `--kv fp8|int8`: the attention cache's rows (default fp8).
+- `--route-tail-skip [R]`: **changes output**, off by default, named in one start warning. In a decode window an expert that is not on
+  the card is neither copied nor computed when no row of the window ranks it among its top R by router weight (R is 1 to 9 of
+  the 10 routed experts; the flag alone is 9). A dropped entry gets weight 0 and the others keep the router's weights. Every decode window is filtered, whether or not it returns logits; a prompt's rows never are, also when a short prompt is read in windows beside other requests. The rule looks at
+  the whole window (16 rows at a time), drafted rows included, so with the flag an accepted token can depend on what was drafted. In a batch each session's window is filtered on its own. The MTP block's
+  own routing is not filtered. The expert tier's final `TIER` line counts what was
+  dropped, as on the other models. One card only: a second card is refused (multi-card implementation and testing is left for future work). What the flag does on the MoE models that take it: [quality](../precision/quality.md#lossy-routing-flags).
 - `--diag-tensor-link host|p2p`: with `--gpu-mode tensor`, the link the two cards' sums use (default: P2P when both cards
   have peer access, else host memory).
 

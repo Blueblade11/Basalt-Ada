@@ -640,6 +640,7 @@ Flow SessionRequest::read_windows(int64_t to, int fw) {
         d.n_tokens = keep;
         d.pos = at;
         d.next_token = &pick;
+        d.prompt_rows = true;
         mark_first_phase(FirstTokenTiming::Other);
         basalt::model::Result r = s->decode_window(d);
         mark_first_phase(FirstTokenTiming::Windows);

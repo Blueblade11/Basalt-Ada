@@ -61,6 +61,7 @@ void relu2(const float* x, float* y, int64_t n, float cap, void* stream);
 /// `y` may be null to skip writing FP32 outputs when only `yq` is consumed.
 void relu2_q8_1(const float* x, float* y, void* yq, int64_t n, float cap, void* stream);
 /// out[r] = rms(sum_j w[r][j] e[r * k + j]) * norm (j in slot order): the routed experts' latent sum through its norm.
+/// An entry of weight 0 (dropped by basalt::kernels::route_tail_skip) adds nothing, whatever its row holds.
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
                     void* stream);
 /// Masked weighted latent sum: out[r] = sum_{j: ids_peer[r * k + j] >= 0} w[r][j] * e[r * k + j].

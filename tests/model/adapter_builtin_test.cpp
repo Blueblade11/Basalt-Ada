@@ -254,6 +254,15 @@ int main(int argc, char** argv) {
         const program::GpuModes gm = mt->gpu_modes();
         check(gm.peer == 6 && gm.split == 0 && gm.tensor == 2,
               "mistral5 peer takes the main card and five peers, tensor takes two cards, no split");
+        // its only routing flag: refused without a pack's experts per token, and marked as for one card
+        const auto o = mt->make_options();
+        std::vector<std::string> words = {"basalt", "--route-tail-skip", "3"};
+        std::vector<char*> args;
+        for (auto& w : words) args.push_back(w.data());
+        int i = 1;
+        check(take_flag(*mt, args, i, *o) && o->route.tail_skip == 3, "mistral5: --route-tail-skip 3 is taken");
+        check(mt->finish_flags(*o).value_or(0) == 2, "mistral5: --route-tail-skip without the pack's experts per token is refused");
+        check(!mt->route_tail_skip_multi_card(), "mistral5: --route-tail-skip is for one card");
     }
     if (const model::ModelAdapter* k = model::find_adapter("inkling2")) {
         namespace gr = program::grammar;
