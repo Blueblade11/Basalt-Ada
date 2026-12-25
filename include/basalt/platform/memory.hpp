@@ -457,6 +457,10 @@ MemoryStalls parse_memory_stalls(const std::string& text);
 /// critical: the span the stall shares are averaged over, so a brief dip is judged as it is where the OS shows stalls.
 inline constexpr uint64_t kRamSustainedMs = 10000;
 
+/// How long a running request keeps going after a trim at RamLevel::Critical while available RAM stays above
+/// the hard floor, giving the OS time to page out trimmed memory before stopping the request.
+inline constexpr uint64_t kRamTrimGraceMs = 30000;
+
 /// How long the reading has been continuously below the floor, from the guard's samples (`now_ms` on any steady clock).
 struct BelowFloorClock {
     int64_t since_ms = -1;   ///< when the current run below the floor began; -1 when not below
