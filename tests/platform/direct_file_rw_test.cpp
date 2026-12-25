@@ -321,9 +321,11 @@ int main() {
     while (!worker_done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < spin_deadline) {
         basalt::platform::cpu_relax();
     }
+    const bool done_during_spin = worker_done.load(std::memory_order_acquire);
     io_worker.join();
-    check(worker_ok, "worker thread reaps completion while prior wait() caller spins in user mode");
+    check(done_during_spin && worker_ok, "worker thread reaps completion while prior wait() caller spins in user mode");
     sf.close();
+    check(remove_file(spin_path), "cleanup spin temp file");
 
     check(remove_file(path), "cleanup temp file");
     std::printf("direct_file_rw: %s\n", failures ? "FAILED" : "ok");

@@ -868,6 +868,14 @@ void KvDiskBacking::handle_read_batch(uint32_t layer, uint32_t count) {
             }
             ++completed_runs;
         }
+        if (read_ok && completed_runs < n_runs && std::chrono::steady_clock::now() >= batch_deadline) {
+            read_ok = false;
+            if (first_err.empty()) {
+                first_err = "kv_disk: timed out waiting for disk read completions (completed " +
+                            std::to_string(completed_runs) + " of " + std::to_string(n_runs) + " runs)";
+            }
+            break;
+        }
     }
 
     if (!read_ok) {
