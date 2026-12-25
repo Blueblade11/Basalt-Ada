@@ -306,13 +306,13 @@ void Session::moe(Work& w, const MoeWeights& mw, const float* x, int rows, bool 
     moe_finish(w, mw, rows, ring, out);
 }
 
-void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring) {
+void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, bool choose) {
     const int E = g_.n_embd, k = g_.n_used;
     bk::RouterArgs ra;
     ra.n_expert = g_.n_expert, ra.n_embd = E, ra.k = k, ra.weight_scale = g_.routed_scale, ra.gate = bk::RouterGate::Sigmoid;
     if (w.prompt_rows(rows)) {   // a prompt chunk: the products on the tensor cores, every expert on the card or staged
         prompt_->route(x, rows, mw.router.w, mw.bias, ra, mw.lat_down.w, w.rlog, w.ids, w.rw, w.lat, stream_);
-        prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
+        if (!choose) prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
     } else {
         const int32_t* ids = moe_route(w, mw, x, rows, ring);
         decode_own(w, mw, rows, ids);
@@ -410,7 +410,7 @@ void Session::window_mlp(Work& w, const Mx8& up, const Mx8& down, int rows, bool
 // state into the session's tap for a window or w.hn for a prompt, the head over the last `head` rows into the logits. A
 // sublayer's write into the streams waits for the next reads, and goes with them in one stream_step; a window's reads
 // for a product also leave their q8_1 codes in w.xq.
-void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int only_block, int vhead) {
+void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int only_block, int vhead, int half) {
     const int E = g_.n_embd;
     const float eps = g_.rms_eps;
     const int32_t* pos = w.io + w.R;
@@ -464,7 +464,15 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
             attn.out_bf16 = reinterpret_cast<uint16_t*>(w.xa);
             attn.out_mx = attn.out_bf16 + (size_t) rows * E;
         }
-        if (b.moe.layer >= 0) {
+        if (half == 1) {   // the streams stay as they are: the second half reads the mixer's rows from them
+            step({b.moe.read, b.moe.norm, w.xr, nullptr}, {}, 1);
+            moe_start(w, b.moe, w.xr, rows, true, /*choose=*/true);
+            return;
+        }
+        if (half == 2) {
+            moe_finish(w, b.moe, rows, true, w.routed);   // before the mixer, whose scratch can cover the latent's
+            step(attn, {}, 1);
+        } else if (b.moe.layer >= 0) {
             step({b.moe.read, b.moe.norm, w.xr, nullptr}, attn, 2);
             if (fork) {
                 const bool route_first = !m_.experts()->all_on_card();
