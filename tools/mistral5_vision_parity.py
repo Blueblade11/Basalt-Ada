@@ -30,25 +30,8 @@ except ImportError:
     torch = R = None
 
 
-def q8_0_dequant(raw: np.ndarray, rows: int, cols: int):
-    """A Q8_0 tower matrix (ggml blocks of 32: an fp16 scale, then 32 int8 codes) as float32."""
-    b = torch.from_numpy(raw.reshape(rows, cols // 32, 34).copy())
-    d = b[:, :, :2].view(torch.float16).squeeze(-1).to(torch.float32)
-    q = b[:, :, 2:].view(torch.int8).to(torch.float32)
-    return (q * d[..., None]).reshape(rows, cols)
-
-
 def tower_weights(pack):
-    """PackWeights that also reads the vision tower's Q8_0 matrices (a pack made after the tower was quantized)."""
-    class TowerWeights(R.PackWeights):
-        def get(self, name):
-            t = self.tens.get(name)
-            if t is None or t["type"] != "Q8_0":
-                return super().get(name)
-            shape = list(reversed(t["shape"]))
-            raw = np.asarray(self.gmap[self.goff + t["offset"]:self.goff + t["offset"] + t["bytes"]])
-            return q8_0_dequant(raw, shape[0], int(np.prod(shape[1:])))
-    return TowerWeights(pack)
+    return R.PackWeights(pack)
 
 
 def rows_files(d: str) -> list[str]:
