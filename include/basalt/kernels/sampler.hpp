@@ -71,6 +71,7 @@ struct SamplerParams {
     const uint64_t* row_seeds = nullptr;
     const uint64_t* row_counters = nullptr;
     bool greedy = false;
+    bool require_greedy_pick = false;   // return -1 if no allowed score beats -inf
     const float* logit_bias = nullptr;   // optional device array [n_vocab] added to the logits first; -inf bans
     const uint32_t* allow_mask = nullptr;   // optional device bitmask [(n_vocab + 31) / 32]: bit (v & 31) of word (v >> 5) == 0 bans (-inf)
     int* top_ids = nullptr;      // optional device array [n_tokens][n_top]: the sampled path's kept list, best first,

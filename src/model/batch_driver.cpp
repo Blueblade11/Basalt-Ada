@@ -1,7 +1,24 @@
 // src/model/batch_driver.cpp - decode_batch for any model (batch_driver.hpp).
 #include "basalt/model/batch_driver.hpp"
 
+#include <algorithm>
+
 namespace basalt::model {
+
+// Validate all synchronized rows before publishing any slot's results.
+static Result publish_picks(const std::string& who, const DecodeRequest* reqs, const std::vector<int>& head,
+                            const std::vector<const int32_t*>& picks) {
+    for (size_t i = 0; i < picks.size(); ++i)
+        if (head[i] && std::any_of(picks[i], picks[i] + head[i], [](int32_t id) { return id < 0; }))
+            return {Status::Error, who + ": no valid token in the logits"};
+    for (size_t i = 0; i < picks.size(); ++i) {
+        if (!head[i]) continue;
+        const DecodeRequest& r = reqs[i];
+        if (r.row_tokens) std::copy_n(picks[i], head[i], r.row_tokens);
+        if (r.next_token) *r.next_token = picks[i][head[i] - 1];
+    }
+    return {};
+}
 
 Result BatchSession::decode_batch(ModelSession* const* peers, const DecodeRequest* reqs, int n) {
     if (n == 1) return peers[0]->decode_window(reqs[0]);
@@ -129,14 +146,7 @@ Result BatchSession::decode_batch(ModelSession* const* peers, const DecodeReques
     end.open = false;
     if (!batch_end(synced) || synced != cudaSuccess)
         return {Status::Error, who + (synced == cudaSuccess ? ": the window was stopped" : ": the batch window failed")};
-    for (int i = 0; i < n; ++i) {
-        const DecodeRequest& r = reqs[i];
-        const int h = head[(size_t) i];
-        if (h == 0) continue;
-        if (r.row_tokens) std::copy(picks[(size_t) i], picks[(size_t) i] + h, r.row_tokens);
-        if (r.next_token) *r.next_token = picks[(size_t) i][h - 1];
-    }
-    return {};
+    return publish_picks(who, reqs, head, picks);
 }
 
 Result BatchSession::decode_batch_stage0(ModelSession* const* peers, const DecodeRequest* reqs, int n) {
@@ -234,14 +244,7 @@ Result BatchSession::decode_batch_stage1(ModelSession* const* peers, const Decod
     end.open = false;
     if (!batch_end(synced) || synced != cudaSuccess)
         return {Status::Error, who + (synced == cudaSuccess ? ": the window was stopped" : ": the batch window failed")};
-    for (int i = 0; i < n; ++i) {
-        const DecodeRequest& r = reqs[i];
-        const int h = split_stage_.head[(size_t) i];
-        if (h == 0) continue;
-        if (r.row_tokens) std::copy(picks[(size_t) i], picks[(size_t) i] + h, r.row_tokens);
-        if (r.next_token) *r.next_token = picks[(size_t) i][h - 1];
-    }
-    return {};
+    return publish_picks(who, reqs, split_stage_.head, picks);
 }
 
 }  // namespace basalt::model
