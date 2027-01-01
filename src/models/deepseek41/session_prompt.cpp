@@ -44,9 +44,9 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
                 close_prompt_path(/*reset_prompt=*/false);
             }
             const bool kept = open_prompt_path(plan_tokens);
-            if (!prefill_ && !kept && plan_tokens >= kLendTierTokens) lend_tiers(prefill_lend_bytes(plan_tokens));
-            // the caches take their memory before the prompt workspaces do
+            // Grow the caches before measuring how much room to borrow for prompt workspaces.
             if (!ensure_positions(r.pos + (ride_chunk(plan_tokens) ? std::max(r.total_tokens, r.n_tokens) : r.n_tokens), err)) return positions_failed(err);
+            if (!prefill_ && !kept && plan_tokens >= kLendTierTokens) lend_tiers(prefill_lend_bytes(plan_tokens));
             if (!prefill_ && !make_prefill_fit(plan_tokens, err)) {
                 // a long context's caches left no room: a short prompt/tail runs decode windows
                 // beside the hot VRAM tier without lending it; a longer read borrows the tier's memory
