@@ -100,14 +100,17 @@ class ConfigCheck(unittest.TestCase):
                                      "models": [{"model": "m"}]}), [])
 
     def test_an_engine_integer_without_its_value_is_refused(self):
-        # true is a bare flag, and a word that starts with "--" is the next flag
-        for key, value in (("max-context", True), ("max-context", "--kv"), ("ram-reserve-mib", True)):
+        # Required values reject booleans before grouping. A second flag leaves the first bare.
+        for key, value in (("max-context", True), ("max-context", False), ("max-context", "--kv"),
+                           ("ram-reserve-mib", True)):
             for where, doc in (("engine", {"engine": {key: value}, "models": [{"model": "m"}]}),
                                ("models[0]", {"models": [{"model": "m", key: value}]})):
                 with self.subTest(key=key, value=value, where=where):
                     errors = self.check({"version": 2, **doc})
-                    self.assertEqual([(e["path"], e["message"]) for e in errors], [(where, f"--{key} needs a value")])
-        self.assertEqual(self.check({"version": 2, "engine": {"max-context": False, "route-prior": True},
+                    expected = ((f"{where}.{key}", "takes a value (N), not true or false")
+                                if isinstance(value, bool) else (where, f"--{key} needs a value"))
+                    self.assertEqual([(e["path"], e["message"]) for e in errors], [expected])
+        self.assertEqual(self.check({"version": 2, "engine": {"route-prior": True},
                                      "models": [{"model": "m"}]}), [])
 
     def pack(self, arch):
