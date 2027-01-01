@@ -401,7 +401,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         if (!restore_tier(st, err, boundary_)) return false;
         basalt::log::warn("basalt mistral5", "no room for prompt buffers and staging, reading in decode windows");
         windows = true;
-        room_rows_ = kMaxChunk;
+        if (rows <= kPromptChunkFrom) short_room_ = false;   // short reads stay windows until a read finds room
+        else room_rows_ = kMaxChunk;
         return true;
     };
     const auto most_off = [&] {
@@ -551,7 +552,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             round = -1;
             continue;
         }
-        if (!lent && routed_) {   // no room even for this: the read takes the way of a longer one
+        if (!lent && routed_) {   // no room even for this: the read takes the way of a longer one, a short one its windows
+            if (rows <= kPromptChunkFrom) return fallback();
             routed_ = false, round = -1;
             continue;
         }
@@ -818,6 +820,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     ext_guard.active = false;
     tier_epoch_ = tier->backing_epoch();
     began_ = true;
+    if (!sliced_) short_room_ = true;   // slices show room for their own narrow staging only, not for a routed read's
     // what a pass held for want of room, until a pass holds as many chunks again as were asked for
     room_rows_ = room_after(room_rows_, pass_cap() * rows_, asked_ * rows_, kMaxChunk, pass_limit() * kMaxChunk);
     return true;

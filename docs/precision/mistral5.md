@@ -46,7 +46,7 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   read ([the model page](../models/mistral5.md#prompt-and-decode)) the experts the CPU computes read q8_1 activations from the
   FP32 latent rows as in decode, so their pairs round as decoded rows do. Which reads are routed ones depends on measured
   times, as the split of the experts does. Short reads run as decode windows, how short depends on the placement
-  ([the model page](../models/mistral5.md#prompt-and-decode)). A prompt chunk's DeltaProduct scan sums a row's dot products of
+  and on whether they would be routed reads ([the model page](../models/mistral5.md#prompt-and-decode)). A prompt chunk's DeltaProduct scan sums a row's dot products of
   the state in a different order from a window's scan (all of a row's dots together, the steps' coupling from the rows' inner
   products), so a prompt's states and a window's differ in the last FP32 bits; both are within 1e-6 of an FP64 reference.
 - **Indexer:** the scores that choose each row's best 2,048 keys use the FP8 indexer keys the release specifies; the attention
@@ -100,9 +100,14 @@ unfrozen high-residency peer placement (the eligible window path; promotions act
 mean KLD 0.005995 ± 0.000160 against 0.006046 ± 0.000157 (paired A-B
 +0.000051 ± 0.000019), top-1 agreement 97.3030 ± 0.0609% against 97.3034 ± 0.0601% (paired difference +0.0004 ± 0.0097
 percentage points), PPL ratio 1.00534 ± 0.000208 against 1.00543 ± 0.000202. KLD is lower and top-1 is the same within the
-paired error bar. This scoring covers the changed-output path on unfrozen high-residency peer placement; single card, tensor
-mode, `--diag-tier-frozen` and low-residency peer placements keep the 320-row cutoff and the existing row path, so their
-output does not change.
+paired error bar. This scoring covers the changed-output path on unfrozen high-residency peer placement; that cutoff left the
+output of single card, tensor mode, `--diag-tier-frozen` and low-residency peer placements as it was.
+
+Reads of 320 rows or fewer that run as routed reads were scored paired against the build that reads them in windows: the 167
+conversations of the suite whose first turn has 65 to 320 tokens and that have at most 1,300 tokens (57,315 assistant rows), one 8 GB
+card, all experts off it in RAM, `--kv fp8`. Mean KLD is higher, 0.004357 ± 0.000182 against 0.003758 ± 0.000159 (paired difference +0.000599 ±
+0.000065), top-1 agreement 97.953 ± 0.084% against 98.006 ± 0.093% (paired −0.052 ± 0.051 percentage points). A longer read's chunks
+round the same way.
 
 ## Tight staging
 
@@ -120,7 +125,7 @@ with slices for every read over 320 rows:
 | PPL ratio | 1.0043 ± 0.0004 | 1.0057 ± 0.0006 |
 
 Paired, with the flag against without: mean KLD +0.00132 ± 0.00027, top-1 −0.23 ± 0.08 points. On a card without room
-for two layers' staging, reads of up to 1,024 rows run as decode windows since then ([prompt](../models/mistral5.md#prompt-and-decode)).
+for two layers' staging, reads of up to 1,024 rows run as decode windows since then, but for a short routed read ([prompt](../models/mistral5.md#prompt-and-decode)).
 
 ## Tensor mode
 

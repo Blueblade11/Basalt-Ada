@@ -403,9 +403,9 @@ private:
     int read_from() const;
     model::Result read_image_group(const model::PrefillImageSpan* images, int n_images,
                                    const model::PrefillCallbacks& callbacks, const model::PrefillTextSpan* text);
-    /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer, a sliced
-    /// pass takes up to `left`, the rows to go).
-    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int left, int64_t pos0, bool& windows, std::string& err,
+    /// Up to `rows` rows through the prompt path, a tail of up to `from` in windows; `rows` comes back as those taken (the path's buffers may
+    /// hold fewer, a sliced pass takes up to `left`, the rows to go).
+    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int left, int64_t pos0, int from, bool& windows, std::string& err,
                       const model::PrefillCallbacks& callbacks, int base,
                       const model::PrefillImageSpan* images = nullptr, int n_images = 0,
                       const model::PrefillTextSpan* text = nullptr);

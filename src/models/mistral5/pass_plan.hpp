@@ -31,6 +31,12 @@ inline int prompt_chunk_from(bool tensor_resident, bool peer_windows, int window
     return peer_windows ? kPromptChunkFromPeer : kPromptChunkFrom;
 }
 
+/// The same for a read in one call that would be a routed one (routed_split.hpp), with `on_card` of the `experts` on the card: windows slow
+/// down with every expert the card lacks, a routed read hardly does.
+inline int prompt_chunk_from_routed(int64_t on_card, int64_t experts, int window_rows) {
+    return (int) std::clamp<int64_t>(900 * on_card / std::max<int64_t>(experts, 1), 4 * window_rows, kPromptChunkFrom);
+}
+
 /// The full-width chunks a pass's streams can hold: the first one's, and one more per `stream` bytes of the `free` bytes (with what
 /// the tier lent) above `held`, at most `chunks` (those the rows take) and `most`.
 inline int room_chunks(uint64_t free, uint64_t held, uint64_t stream, int chunks, int most) {

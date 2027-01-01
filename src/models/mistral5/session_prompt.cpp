@@ -35,12 +35,12 @@ void CUDART_CB report_live(void* arg) {
 // Up to `rows` rows at pos0 through the prompt path (tokens, or picture rows `embeds` on the host), as many as a pass of
 // its buffers holds, `rows` set to those: the DeltaProduct states kept as they go, the MTP block's caches of the rows whose
 // next token is known, the conversation at pos0 + rows.
-bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows, int left, int64_t pos0, bool& windows,
+bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows, int left, int64_t pos0, int from, bool& windows,
                            std::string& err, const model::PrefillCallbacks& callbacks, int base,
                            const model::PrefillImageSpan* images, int n_images, const model::PrefillTextSpan* text) {
     const int E = g_.n_embd;
     const bool grouped = images && n_images > 0;
-    const bool tail = !grouped && rows <= read_from();
+    const bool tail = !grouped && rows <= from;
     if (!grouped && !windows && !tail && !prompt_->begin(stream_, rows, windows, err, 0, left)) return false;
     if (windows || tail) {
         prompt_->windows_ran();
@@ -279,10 +279,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     // the text of the read's next call, which finds the buffers this one opens (beside decoding slots they are given back between; a
     // picture's rows are passes of their own)
     const int64_t whole = r.n_tokens - lead + (gridded && !r.others ? r.next_n : 0);
+    // Beside decoding slots a short read stays windows: it would borrow the expert copies they use.
+    const bool one_piece = r.next_n == 0 && (lead == 0 || lead == r.n_tokens);   // no grid line inside, nothing to come
+    const int from = r.n_tokens <= chunk_from() && one_piece && !r.others && prompt_->short_routed(r.n_tokens, kRows) ? 0 : chunk_from();
     // a short last piece past the window tail rides in the read's last pass as one more chunk (PromptPath::ride)
     const int last = (int) (whole % PromptPath::kMaxChunk);
-    const int rides = whole > last && last > chunk_from() && last <= PromptPath::kTailRides ? last : 0;
-    const int64_t in_chunks = last <= chunk_from() ? whole - last : whole;   // a shorter last piece runs in windows
+    const int rides = whole > last && last > from && last <= PromptPath::kTailRides ? last : 0;
+    const int64_t in_chunks = last <= from ? whole - last : whole;   // a shorter last piece runs in windows
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         prompt_->ride(t0 < lead ? 0 : rides);   // the lead's buffers are its own: as wide as when it comes in a call of its own
@@ -294,7 +297,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         const int left = (t0 < lead ? lead : r.n_tokens) - t0;
         // Keep a short final read on the same window kernels as a single-chunk pass.
         const int tail = left % PromptPath::kMaxChunk;
-        const int bulk = left > tail && tail <= chunk_from() ? left - tail : left;
+        const int bulk = left > tail && tail <= from ? left - tail : left;
         // the short last piece rides in the last pass, so it is not spread as a chunk of its own
         const int rem = bulk % PromptPath::kMaxChunk;
         const int ride = bulk > rem && rem > 0 && rem <= prompt_->tail_ride() ? rem : 0;
@@ -302,7 +305,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         const int passes_left = (chunks + prompt_->pass_limit() - 1) / prompt_->pass_limit();
         int n = std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk + (passes_left == 1 ? ride : 0));
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
-        if (!prefill_step(r.tokens + t0, nullptr, n, gridded ? n : bulk, at, windows, err, r, t0)) return {model::Status::Error, "mistral5: " + err};
+        // a short read that goes routed has no window tail; else the tail before a pass begins is read_from()'s
+        if (!prefill_step(r.tokens + t0, nullptr, n, gridded ? n : bulk, at, from ? read_from() : 0, windows, err, r, t0)) return {model::Status::Error, "mistral5: " + err};
         if (n == 0) break;   // a stop inside the pass: its rows are not in
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
         t0 += n;
@@ -521,7 +525,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     for (int t0 = 0; t0 < n_rows;) {
         int n = std::min(PromptPath::kMaxChunk, n_rows - t0);
         if (t0 > 0 && !settle(pos + t0, err)) return {model::Status::Error, "mistral5: " + err};
-        if (!prefill_step(nullptr, rows + (size_t) t0 * E, n, n_rows - t0, pos + t0, windows, err, callbacks, t0))
+        if (!prefill_step(nullptr, rows + (size_t) t0 * E, n, n_rows - t0, pos + t0, read_from(), windows, err, callbacks, t0))
             return {model::Status::Error, "mistral5: " + err};
         hist_.insert(hist_.end(), (size_t) n, g_.img_token);
         t0 += n;

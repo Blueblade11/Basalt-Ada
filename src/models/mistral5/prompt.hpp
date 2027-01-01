@@ -195,6 +195,8 @@ public:
     bool routed_pays(int rows);
     /// Before a read: its pieces are judged by what is measured and off the card now.
     void judge_routed() { judged_rows_ = -1; }
+    /// Whether a read of `rows` rows, few enough for decode windows, is better a routed read (a window: `window_rows`).
+    bool short_routed(int rows, int window_rows);
     /// The start's last step, after every buffer it cannot do without: the routed reads' host room. It stays, as the experts in RAM do,
     /// until the model is unloaded. Where the system refuses it every read is a pass. False when the card no longer answers after it.
     bool start_routed(std::string& err);
@@ -431,6 +433,7 @@ private:
     bool pass_timed_ = false;                       // whether the first is recorded,
     int pass_rows_ = 0, timed_rows_ = 0;            // its rows so far, and all of them once the second is
     RoutedChoices choices_;
+    bool short_room_ = true;                        // no short read lacked room for its buffers since the last that began
     int judged_rows_ = -1;                          // routed_pays()'s last answer
     bool judged_ = false;
     bool small_ = false;                            // the path was opened for a routed read: a pass opens it again
