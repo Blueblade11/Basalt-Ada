@@ -332,8 +332,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         int n = std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk + (passes_left == 1 ? ride : 0));
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
         if (at == mark_ && !take(false)) return {model::Status::Error, "mistral5: " + err};
-        // a short read that goes routed has no window tail; else the tail before a pass begins is read_from()'s
-        if (!prefill_step(r.tokens + t0, nullptr, n, gridded ? n : bulk, at, from ? read_from() : 0, windows, err, r, t0)) return {model::Status::Error, "mistral5: " + err};
+        // a short routed read has no window tail
+        if (!prefill_step(r.tokens + t0, nullptr, n, gridded ? n : bulk, at, from, windows, err, r, t0)) return {model::Status::Error, "mistral5: " + err};
         if (n == 0) break;   // a stop inside the pass: its rows are not in
         if (mark_ > at && mark_ < at + n && !take(true)) return {model::Status::Error, "mistral5: " + err};
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
@@ -553,7 +553,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     for (int t0 = 0; t0 < n_rows;) {
         int n = std::min(PromptPath::kMaxChunk, n_rows - t0);
         if (t0 > 0 && !settle(pos + t0, err)) return {model::Status::Error, "mistral5: " + err};
-        if (!prefill_step(nullptr, rows + (size_t) t0 * E, n, n_rows - t0, pos + t0, read_from(), windows, err, callbacks, t0))
+        if (!prefill_step(nullptr, rows + (size_t) t0 * E, n, n_rows - t0, pos + t0, chunk_from(), windows, err, callbacks, t0))
             return {model::Status::Error, "mistral5: " + err};
         hist_.insert(hist_.end(), (size_t) n, g_.img_token);
         t0 += n;

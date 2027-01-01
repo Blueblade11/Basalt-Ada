@@ -127,8 +127,23 @@ with slices for every read over 320 rows:
 | Top-1 agreement | 97.89 ± 0.14 % | 97.66 ± 0.17 % |
 | PPL ratio | 1.0043 ± 0.0004 | 1.0057 ± 0.0006 |
 
-Paired, with the flag against without: mean KLD +0.00132 ± 0.00027, top-1 −0.23 ± 0.08 points. On a card without room
-for two layers' staging, reads of up to 1,024 rows run as decode windows since then, but for a short routed read ([prompt](../models/mistral5.md#prompt-and-decode)).
+Paired, with the flag against without: mean KLD +0.00132 ± 0.00027, top-1 −0.23 ± 0.08 points. Since then reads
+of up to 1,024 rows are not sliced ([prompt](../models/mistral5.md#prompt-and-decode)): with the flag they run routed where
+that fits, as they do without it, and no longer as decode windows. Scored on the same card, f0a841c90
+against 3c1651bee, 206 prompts of 325 to 1,019 tokens and the 96 tokens after each (19,776 rows), against full-precision
+reference probabilities:
+
+| | flag, decode windows (before) | flag, routed | no flag, routed |
+|---|---:|---:|---:|
+| Mean KLD | 0.0059 | 0.0078 | 0.0081 |
+| Top-1 agreement | 97.15 % | 96.79 % | 96.82 % |
+| NLL of the true token | 0.2707 | 0.2752 | 0.2756 |
+
+In each routed column 205 of the 206 prompts were read routed; the scores cover all 206.
+
+Paired, routed against the windows before, 95% intervals: mean KLD +0.0019 (0.0015 to 0.0023), top-1 −0.35 points (−0.60 to
+−0.11), NLL +0.0045 (0.0032 to 0.0058), a PPL ratio of 1.0045. With the flag against without: KLD −0.0003 (−0.0007 to
++0.0001), top-1 −0.03 points (−0.27 to +0.21).
 
 ## Tensor mode
 

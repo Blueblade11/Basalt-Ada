@@ -343,6 +343,11 @@ bool PromptPath::ping_direct_peers(std::string& err) {
 bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& err, int pass_chunks, int left) {
     if (!ping_direct_peers(err)) return false;
     last_peer_ping_ = std::chrono::steady_clock::now();
+    const bool brief = pass_chunks <= 1 && std::max(rows, left) <= kPromptChunkFromSlices;   // too short for slices
+    if (brief && began_ && sliced_) {   // the rest of a sliced read, or a short read that finds its buffers open
+        windows = true;
+        return true;
+    }
     rows = std::max(rows, expect_);
     // the buffers' rows: the read's, in steps of kMinChunk, at most kMaxChunk
     if (!began_) fit_ = cap_;   // a fresh read tries the widest buffers again
@@ -402,7 +407,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         basalt::log::warn("basalt mistral5", "no room for prompt buffers and staging, reading in decode windows");
         windows = true;
         if (rows <= kPromptChunkFrom) short_room_ = false;   // short reads stay windows until a read finds room
-        else room_rows_ = kMaxChunk;
+        else if (!brief || !can_slice()) room_rows_ = kMaxChunk;   // (a short read kept out of slices says nothing of a long one's room)
         return true;
     };
     const auto most_off = [&] {
@@ -583,7 +588,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             round = -1;
             continue;
         }
-        if (!lent && !sliced_ && tier->most_off_without_ext(NL) > kSlice && can_slice()) {   // a layer in slices: the staging no longer grows with the experts
+        if (!lent && !sliced_ && !brief && tier->most_off_without_ext(NL) > kSlice && can_slice()) {   // a layer in slices: the staging no longer grows with the experts
             sliced_ = true, staged_layers = 0;   // (the riding piece's stream is given up by here: a sliced pass has none)
             rows_ = want, fit_ = kMaxChunk;   // the widest sliced chunk is still to be found
             own = own_bytes(), extra = 0;
