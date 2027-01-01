@@ -179,6 +179,14 @@ modes it runs.
   on the CPU (`prefillp::stq_cpu_take`): the pool computes them while the card copies and computes the others. For
   the same experts on the card, row counts and the worker count decide, not timings. The rule's constant was measured with 16 and 32
   workers beside a PCIe 4 x16 card.
+- On one card with an all-STQ pack whose off-card experts are all in RAM, a prompt chunk of at least 1,536 tokens copies experts
+  of the next layer to the card while that layer's attention runs: the ones the last chunk routed most rows to, then the
+  expert profile's order (expert number order without a profile). 64 where the layer has no last chunk to go by, 128 where it
+  has, never more than one for every 32 tokens of the chunk (`prefillp::stq_ahead_count`). The last chunk counts while the
+  prompt's workspace stays open: a read that gives way to other slots' windows between chunks, or continues after a picture,
+  starts again at 64. The buffer (128 expert blobs) is taken last, only when it fits beside the margin a prompt leaves free:
+  then the log says `copies ahead`, and `no copies ahead` when it did not fit. An expert copied ahead is computed on the card,
+  not by the CPU rule above. Not with a peer card, and not while the pack's experts are read from the file.
 - When the short-prompt workspace does not fit beside the expert tier (a long context), a prompt under 48 tokens runs through
   decode windows without lending the tier; a longer one borrows the tier's memory and is read as a chunk. With STQ or EXL3
   experts in the pack the limit is 128, except where the CPU shares the experts (the item above). The last tail of a long

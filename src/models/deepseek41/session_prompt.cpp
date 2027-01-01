@@ -422,7 +422,13 @@ uint64_t Session::prefill_lend_bytes(int tokens) const {
     int c = prefillp::kMaxChunk;
     while (c / 2 >= tokens && c / 2 >= prefillp::kMinChunk) c /= 2;
     if (const int ride = ride_chunk(tokens)) c = ride;
-    return prefillp::chunk_bytes(d, c, tokens) + prefillp::kMargin + (256ull << 20);
+    // one card's long STQ read asks for its copy-ahead buffer too, where take_ahead() would take it: not beside a peer card and
+    // not where experts are read from the file (the pinned ring is theirs), and not for a prompt shorter than the chunks that
+    // copy ahead, whatever the workspace's size; a workspace takes it only when it fits
+    std::string e;
+    const core::ExpertTier* const t = ops_->expert_tier(e);
+    const bool ahead = nc_ == 1 && !(t && t->peer()) && !m_.prompt_host().ring;
+    return prefillp::chunk_bytes(d, c, tokens) + (ahead ? prefillp::stq_ahead_bytes(d, std::min(c, tokens)) : 0) + prefillp::kMargin + (256ull << 20);
 }
 
 // Both cards' tiers, and both cards' caches: a split run asks each card for its own layers.
@@ -440,9 +446,16 @@ void Session::lend_tiers(uint64_t need_bytes) {
 }
 
 bool Session::ensure_positions(int64_t positions, std::string& err) {
-    for (int c = 0; c < nc_; ++c)
-        if (!op_[(size_t) c]->ensure_positions(positions, err)) return false;
-    return true;
+    for (int pass = 0;; ++pass) {
+        int c = 0;
+        while (c < nc_ && op_[(size_t) c]->ensure_positions(positions, err)) ++c;
+        if (c == nc_) return true;
+        // a kept prompt workspace's copy-ahead buffer is room the caches may have: once, then the growth is tried again
+        if (pass || !prefill_ || !prefill_->drop_ahead()) return false;
+        basalt::log::info("basalt deepseek41", "copies ahead given back: the caches need their room at %lld positions",
+                          (long long) positions);
+        err.clear();
+    }
 }
 
 // A prompt that cannot run gives its workspaces back and lets the tier take the memory again, so the engine holds
@@ -518,6 +531,7 @@ void Session::settle_tier() {
 // again (core::ExpertTier::forget_use; the slots keep their experts).
 void Session::forget_tier_use() {
     std::string e;
+    if (prefill_) prefill_->forget_rows();
     for (int c = 0; c < nc_; ++c) {
         core::OnDevice here(cs_[(size_t) c].dev);
         if (core::ExpertTier* t = op_[(size_t) c] ? op_[(size_t) c]->expert_tier(e) : nullptr) t->forget_use();
