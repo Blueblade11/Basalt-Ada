@@ -668,6 +668,7 @@ static void test_schema_dos_limits() {
             "</function>\n</tool_call>";
         CHECK(g && call_ok(g, call));
         // Exceeding the 4 MiB limit returns an error instead of throwing out of tool_call_gbnf
+        err.clear();
         CHECK(tool_call_gbnf(make_tools(320), {}, err).empty() && !err.empty());
     }
     // Not a limit case: an agent's tool list, twelve tools of fifty bounded lists, shares the rules its repetitions unroll to
