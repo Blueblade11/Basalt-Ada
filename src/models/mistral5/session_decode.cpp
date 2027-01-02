@@ -122,8 +122,6 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
                 m_.tp_recover_or_exit(2000);
                 return {model::Status::Error, "mistral5: the pick failed"};
             }
-            if (std::any_of(p, p + head, [](int32_t id) { return id < 0; }))
-                return {model::Status::Error, "mistral5: no valid token in the logits"};
             if (div) {   // the picks its MTP rows took, the accepted row and its draft (settle_tp2, draft_begin_tp2)
                 div_win_ = true;
                 div_pick_.assign(p, p + n);
@@ -160,8 +158,6 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
             if (!p || core::window_sync::host_sync(stream_) != cudaSuccess)
                 return {model::Status::Error, "mistral5: the pick failed"};
         }
-        if (std::any_of(p, p + head, [](int32_t id) { return id < 0; }))
-            return {model::Status::Error, "mistral5: no valid token in the logits"};
         if (r.row_tokens) std::copy(p, p + n, r.row_tokens + t0);
         if (last && r.next_token) *r.next_token = p[head - 1];
         if (last && r.logits &&

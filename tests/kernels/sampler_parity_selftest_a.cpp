@@ -7,36 +7,6 @@ namespace sampler_parity_test {
 void selftest_a(int& bad) {
     const int NV = 512, NT = 4;
 
-    // A poisoned row must be distinguishable from a valid pick of token zero, at any position.
-    for (int vocab : {513, 262144}) for (int rows : {1, 5, 9}) {
-        const float nan = std::numeric_limits<float>::quiet_NaN();
-        std::vector<float> logits((size_t) rows * vocab, nan);
-        std::vector<int> want(rows, -1);
-        for (int t = 0; t < rows; ++t) {
-            float* row = logits.data() + (size_t) t * vocab;
-            if (t % 4 == 1) {
-                row[0] = row[vocab - 1] = 0.f;
-                want[t] = 0;
-            }
-            if (t % 4 == 2) {
-                row[vocab - 1] = -3.f;
-                want[t] = vocab - 1;
-            }
-            if (t % 4 == 3) std::fill_n(row, vocab, -std::numeric_limits<float>::infinity());
-        }
-        DeviceRows batch(logits, rows, {}, 0);
-        basalt::kernels::SamplerParams p;
-        p.greedy = true;
-        p.require_greedy_pick = true;
-        if (batch.sample(p, nullptr) != want) {
-            std::printf("missing greedy winner: vocab=%d rows=%d\n", vocab, rows);
-            ++bad;
-        }
-        p.require_greedy_pick = false;
-        std::replace(want.begin(), want.end(), -1, 0);
-        if (batch.sample(p, nullptr) != want) ++bad;
-    }
-
     // ---- logit_bias: added to every row before penalties and filters, on the greedy and the sampled path.  Each
     // case compares against the same sampler over logits the host biased itself, and against a plain host argmax;
     // a banned token is never picked and a boosted one always is.

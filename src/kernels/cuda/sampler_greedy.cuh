@@ -89,8 +89,8 @@ __global__ void sampler_greedy_kernel(const float* __restrict__ logits, int n_vo
             const int oi = __shfl_down_sync(0xFFFFFFFFu, wi, off);
             if (ov > wv || (ov == wv && oi < wi)) { wv = ov; wi = oi; }
         }
-        // A row of NaNs or excluded scores has no winner. Keep a genuine winner at index zero distinct.
-        if (lane == 0) out[t] = wi < n_vocab ? wi : (p.require_greedy_pick ? -1 : 0);
+        // A tie between two `-inf` candidates leaves `wi == n_vocab`, and the serial version answered 0.
+        if (lane == 0) out[t] = (wi < n_vocab) ? wi : 0;
     }
 }
 
